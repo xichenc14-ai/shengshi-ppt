@@ -7,6 +7,7 @@ import { classifySMSSend, requestLogin, retrySeconds, SMS_UNCONFIRMED_MESSAGE } 
 
 // 现代登录方式：手机号验证码 | 手机号密码
 type TabType = 'phone' | 'account';
+const SMS_SENDING_MESSAGE = '短信发送中…';
 
 const TABS: { key: TabType; label: string; icon: string }[] = [
   { key: 'phone', label: '验证码登录', icon: '📱' },
@@ -47,7 +48,7 @@ export default function LoginModal({ open, onClose }: LoginModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
-  const codeRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const codeInputRef = useRef<HTMLInputElement>(null);
   const pageScrollYRef = useRef(0);
   const activeRequestRef = useRef<AbortController | null>(null);
   const autoVerifyRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -105,12 +106,16 @@ export default function LoginModal({ open, onClose }: LoginModalProps) {
   }, [open, cancelRequest]);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      const hasRecentCode = (attemptsRef.current.get(phone)?.expiresAt || 0) > Date.now();
+      setPhoneStep(step => step === 'set_profile' ? step : hasRecentCode ? 'verify' : 'input');
+    } else {
+      setNotice(message => message === SMS_SENDING_MESSAGE ? SMS_UNCONFIRMED_MESSAGE : message);
       setLoading(false);
       setCode(['', '', '', '', '', '']);
       setRegPassword(''); setRegConfirmPwd(''); setPassword('');
     }
-  }, [open]);
+  }, [open, phone]);
 
   // 根据绝对截止时间恢复倒计时，切后台、关闭重开不会延长冷却。
   useEffect(() => {
@@ -135,13 +140,13 @@ export default function LoginModal({ open, onClose }: LoginModalProps) {
   }, [open, handleClose]);
 
   useEffect(() => {
-    if (!open || tab !== 'phone') return;
+    if (!open || tab !== 'phone' || loading) return;
     const timer = setTimeout(() => {
-      if (phoneStep === 'verify') codeRefs.current[0]?.focus();
+      if (phoneStep === 'verify') codeInputRef.current?.focus();
       else document.getElementById(phoneStep === 'input' ? 'login-phone-input' : 'reg-username-input')?.focus();
     }, 100);
     return () => clearTimeout(timer);
-  }, [open, tab, phoneStep]);
+  }, [open, tab, phoneStep, loading]);
 
   const formatPhone = (value: string) => value.replace(/\D/g, '').slice(0, 11);
   const isValidPhone = (p: string) => /^1[3-9]\d{9}$/.test(p);
@@ -178,7 +183,8 @@ export default function LoginModal({ open, onClose }: LoginModalProps) {
     const startedAt = Date.now();
     const previous = attemptsRef.current.get(phone);
     attemptsRef.current.set(phone, { retryAt: startedAt + 60_000, expiresAt: startedAt + 300_000 });
-    setCountdown(60); setNotice(''); setPendingLogin(null);
+    setCountdown(60); setNotice(SMS_SENDING_MESSAGE); setPendingLogin(null);
+    setPhoneStep('verify');
     const enterVerification = (message: string, seconds = 60) => {
       attemptsRef.current.set(phone, { retryAt: Date.now() + seconds * 1000, expiresAt: startedAt + 300_000 });
       setCountdown(seconds); setNotice(message);
@@ -191,11 +197,11 @@ export default function LoginModal({ open, onClose }: LoginModalProps) {
       if (outcome === 'rejected') {
         const seconds = retrySeconds(data.retryAfter, response.status === 429 ? 60 : 0);
         // 限流可能来自先前一次发送；继续输入不会绕过服务端校验。
-        attemptsRef.current.set(phone, {
-          retryAt: Date.now() + seconds * 1000,
-          expiresAt: previous?.expiresAt || (response.status === 429 ? startedAt + 300_000 : 0),
-        });
+        const expiresAt = Math.max(previous?.expiresAt || 0, response.status === 429 ? startedAt + 300_000 : 0);
+        attemptsRef.current.set(phone, { retryAt: Date.now() + seconds * 1000, expiresAt });
         setCountdown(seconds);
+        setNotice('');
+        if (expiresAt <= Date.now()) setPhoneStep('input');
         setError(data.error || '短信服务暂时不可用，请稍后重试');
         return;
       }
@@ -207,6 +213,7 @@ export default function LoginModal({ open, onClose }: LoginModalProps) {
     }
   };
   const resendCode = goToVerify;
+  const sendingCode = loading && notice === SMS_SENDING_MESSAGE;
 
   const syncLogin = async (result: { user: UserInfo; authToken?: string }, controller: AbortController) => {
     setPendingLogin(result);
@@ -382,11 +389,6 @@ export default function LoginModal({ open, onClose }: LoginModalProps) {
                       </span>
                     ) : '获取验证码'}
                   </button>
-                  {(attemptsRef.current.get(phone)?.expiresAt || 0) > Date.now() && (
-                    <button type="button" disabled={loading} onClick={() => { cancelAutoVerify(); setPhoneStep('verify'); setError(''); }} className="mt-3 w-full text-sm font-medium text-[#5B4FE9] disabled:opacity-50">
-                      已收到验证码，继续输入
-                    </button>
-                  )}
                   {error && <p className="text-center text-xs text-red-500 mt-3 flex items-center justify-center gap-1"><span>⚠️</span>{error}</p>}
                 </div>
               )}
@@ -395,7 +397,7 @@ export default function LoginModal({ open, onClose }: LoginModalProps) {
               {phoneStep === 'verify' && (
                 <div className="animate-fade-in">
                   <div className="flex items-center justify-between mb-4">
-                    <button disabled={loading} onClick={() => { cancelAutoVerify(); setPhoneStep('input'); setError(''); }} className="text-xs text-gray-400 hover:text-gray-600 transition-colors flex items-center gap-1">
+                    <button disabled={loading} onClick={() => { cancelAutoVerify(); setPhoneStep('input'); setCode(['', '', '', '', '', '']); setError(''); }} className="text-xs text-gray-400 hover:text-gray-600 transition-colors flex items-center gap-1">
                       <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
                       返回
                     </button>
@@ -403,39 +405,30 @@ export default function LoginModal({ open, onClose }: LoginModalProps) {
                   </div>
 
                   {notice && <p role="status" className="mb-4 text-xs leading-relaxed text-amber-700">{notice}</p>}
-                  {/* 验证码输入区域，支持键盘、粘贴与自动填充 */}
-                  <div className="flex gap-2.5 justify-center mb-4">
-                    <div className="relative flex w-full max-w-[314px] gap-2 sm:gap-2.5 rounded-xl focus-within:ring-2 focus-within:ring-purple-200">
-                      {code.map((c, i) => (
-                        <div key={i} className={`min-w-0 flex-1 h-13 text-center text-xl font-bold rounded-xl border-2 transition-all select-none ${c ? 'border-[#5B4FE9] bg-[#F5F3FF] scale-105' : 'border-gray-200 bg-gray-50'}`}>
-                          <span className="leading-[3rem]">{c}</span>
-                        </div>
-                      ))}
-                      {/* 透明输入框覆盖格子，接收所有输入（键盘+粘贴+浏览器自动填充） */}
-                      <input
-                        ref={el => { codeRefs.current[0] = el; }}
-                        id="sms-code-input"
-                        type="text"
-                        inputMode="numeric"
-                        pattern="[0-9]*"
-                        autoComplete="one-time-code"
-                        enterKeyHint="done"
-                        value={code.join('')}
-                        aria-label="6位短信验证码"
-                        disabled={loading || Boolean(pendingLogin)}
-                        onChange={e => updateCode(e.target.value)}
-                        onKeyDown={e => {
-                          if (e.key === 'Enter' && code.join('').length === 6) void handleVerifyLogin();
-                        }}
-                        onPaste={e => {
-                          e.preventDefault();
-                          updateCode(e.clipboardData.getData('text'));
-                        }}
-                        className="absolute inset-0 w-full h-full opacity-0 z-10 cursor-text"
-                        style={{ fontSize: '40px', letterSpacing: '2.2rem', paddingLeft: '8px' }}
-                      />
-                    </div>
-                  </div>
+                  <label htmlFor="sms-code-input" className="mb-1.5 block text-xs font-medium text-gray-500">
+                    6位短信验证码
+                  </label>
+                  <input
+                    ref={codeInputRef}
+                    id="sms-code-input"
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete="one-time-code"
+                    enterKeyHint="done"
+                    value={code.join('')}
+                    placeholder="请输入验证码"
+                    disabled={loading || Boolean(pendingLogin)}
+                    onChange={e => updateCode(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && code.join('').length === 6) void handleVerifyLogin();
+                    }}
+                    onPaste={e => {
+                      e.preventDefault();
+                      updateCode(e.clipboardData.getData('text'));
+                    }}
+                    className="mb-4 w-full rounded-2xl border border-gray-200 bg-[#FAFBFE] px-4 py-3.5 text-base outline-none transition-all focus:border-[#5B4FE9] focus:bg-white focus:ring-2 focus:ring-[#EDE9FE]"
+                  />
 
                   {/* 重新发送 */}
                   <div className="text-center mb-4">
@@ -454,7 +447,7 @@ export default function LoginModal({ open, onClose }: LoginModalProps) {
                     disabled={code.join('').length !== 6 || loading}
                     className="w-full py-3.5 bg-gradient-to-r from-[#5B4FE9] to-[#8B5CF6] text-white rounded-2xl text-sm font-bold hover:shadow-lg hover:shadow-purple-300/40 active:scale-[0.98] transition-all disabled:opacity-30 disabled:cursor-not-allowed"
                   >
-                    {loading ? (
+                    {sendingCode ? '发送中…' : loading ? (
                       <span className="flex items-center justify-center gap-2">
                         <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
                         验证中...

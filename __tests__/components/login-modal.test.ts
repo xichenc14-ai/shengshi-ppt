@@ -93,8 +93,8 @@ describe('短信登录浏览器行为', () => {
   it.each(['network', 'gateway'])('%s 异常保留已收到短信的验证路径', async kind => {
     send = route => kind === 'network' ? route.abort('failed') : route.fulfill({ status: 504, contentType: 'text/html', body: '<h1>timeout</h1>' });
     await sendCode();
-    await codeInput().waitFor();
-    expect(await dialog().getByRole('status').textContent()).toContain('暂未确认');
+    await dialog().getByRole('status').filter({ hasText: '暂未确认' }).waitFor();
+    expect(await codeInput().isEnabled()).toBe(true);
     expect(calls).toHaveLength(1);
   });
 
@@ -118,22 +118,22 @@ describe('短信登录浏览器行为', () => {
     expect(calls.filter(c => c.action === 'send_code')).toHaveLength(1);
   });
 
-  it('429 有继续输入入口，服务端仍校验验证码', async () => {
+  it('429 直接显示验证码输入，服务端仍校验验证码', async () => {
     send = route => json(route, { error: '请60秒后再试', retryAfter: 60 }, 429);
     await sendCode();
-    await page.getByRole('button', { name: '已收到验证码，继续输入' }).click();
+    await page.getByText('请60秒后再试').waitFor();
+    await expect.poll(() => codeInput().evaluate(el => el === document.activeElement)).toBe(true);
     await enterCode();
     await page.getByText('验证码错误或已过期', { exact: false }).waitFor();
     expect(await dialog().isVisible()).toBe(true);
   });
 
-  it('返回、关闭重开后恢复输入入口和冷却，密码验证码不持久化', async () => {
+  it('返回、关闭重开后直接恢复输入框和冷却，密码验证码不持久化', async () => {
     await sendCode();
     await codeInput().fill('123');
     await page.getByRole('button', { name: '返回', exact: true }).click();
     await page.getByRole('button', { name: '关闭登录' }).click();
     await page.getByRole('button', { name: '打开登录' }).click();
-    await page.getByRole('button', { name: '已收到验证码，继续输入' }).click();
     expect(await codeInput().inputValue()).toBe('');
     expect(await page.getByText(/\d+s 后可重新发送/).isVisible()).toBe(true);
     expect(await page.evaluate(() => ({ ...sessionStorage, ...localStorage }))).toEqual({});
@@ -143,11 +143,11 @@ describe('短信登录浏览器行为', () => {
   it('绝对截止时间支持后台恢复后重发，重发 unknown 也可输入', async () => {
     await page.clock.install();
     await sendCode();
-    await codeInput().waitFor();
+    await expect.poll(() => codeInput().isEnabled()).toBe(true);
     await page.clock.fastForward(61_000);
     send = route => json(route, { success: true, deliveryState: 'unknown', retryAfter: 60 }, 202);
     await page.getByRole('button', { name: '重新发送验证码', exact: true }).click();
-    await dialog().getByRole('status').waitFor();
+    await dialog().getByRole('status').filter({ hasText: '暂未确认' }).waitFor();
     expect(await codeInput().isEnabled()).toBe(true);
     expect(calls.filter(c => c.action === 'send_code')).toHaveLength(2);
   });
@@ -157,11 +157,14 @@ describe('短信登录浏览器行为', () => {
     send = async route => { await new Promise<void>(r => { release = r; }); await json(route, { success: true }); };
     await sendCode();
     await expect.poll(() => calls.length).toBe(1);
+    expect(await codeInput().isVisible()).toBe(true);
+    expect(await codeInput().isEnabled()).toBe(false);
     await page.getByTestId('login-backdrop').dispatchEvent('click');
     await page.keyboard.press('Escape');
     expect(await dialog().isVisible()).toBe(true);
     await page.getByRole('button', { name: '关闭登录' }).click();
     await page.getByRole('button', { name: '打开登录' }).click();
+    await page.getByRole('button', { name: '返回', exact: true }).click();
     await page.locator('#login-phone-input').fill('13900139000');
     release();
     await page.waitForTimeout(100);
@@ -175,9 +178,9 @@ describe('短信登录浏览器行为', () => {
     await page.getByRole('button', { name: '返回', exact: true }).click();
     await page.locator('#login-phone-input').fill('13900139000');
     await expect.poll(() => page.getByRole('button', { name: '获取验证码', exact: true }).isEnabled()).toBe(true);
-    expect(await page.getByRole('button', { name: '已收到验证码，继续输入' }).count()).toBe(0);
+    expect(await codeInput().count()).toBe(0);
     await page.locator('#login-phone-input').fill(user.phone);
-    await page.getByRole('button', { name: '已收到验证码，继续输入' }).click();
+    await codeInput().waitFor();
     expect(await codeInput().inputValue()).toBe('');
     expect(await page.getByText(/\d+s 后可重新发送/).isVisible()).toBe(true);
   });

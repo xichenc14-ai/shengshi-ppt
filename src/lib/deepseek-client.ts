@@ -1,4 +1,4 @@
-// DeepSeek API 客户端 - 备用方案
+// DeepSeek API 客户端
 import { normalizeProviderKey, parseProviderKeyPool } from '@/lib/ai/provider-key';
 
 function resolveDeepSeekApiKey(): string {
@@ -10,7 +10,7 @@ function resolveDeepSeekApiKey(): string {
 }
 
 const DEEPSEEK_API_KEY = resolveDeepSeekApiKey();
-const DEEPSEEK_BASE = 'https://api.deepseek.com/v1';
+const DEEPSEEK_BASE = 'https://api.deepseek.com';
 
 export interface DeepSeekMessage {
   role: 'system' | 'user' | 'assistant';
@@ -31,7 +31,7 @@ export async function callDeepSeek(
   } = {}
 ): Promise<string> {
   const {
-    model = 'deepseek-chat',
+    model = 'deepseek-flash',
     maxTokens = 8192,
     temperature = 0.7,
     timeoutMs = 60000,
@@ -56,11 +56,10 @@ export async function callDeepSeek(
         messages,
         max_tokens: maxTokens,
         temperature,
+        thinking: { type: 'disabled' },
       }),
       signal: controller.signal,
     });
-
-    clearTimeout(timeout);
 
     if (!response.ok) {
       const errText = await response.text();
